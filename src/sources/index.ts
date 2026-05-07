@@ -1,6 +1,7 @@
 import type { RawEvent, RunManifest } from "../types";
 import { collectClaudeCli, collectClaudeDesktop } from "./claude";
 import { collectCodexCli, collectCodexDesktopExperimental } from "./codex";
+import { collectGStackArtifacts } from "./gstack";
 import { collectManualImport } from "./manual";
 
 export type CollectOptions = {
@@ -8,6 +9,9 @@ export type CollectOptions = {
   since?: Date;
   sinceLabel?: string;
   includeExperimentalDesktopSources?: boolean;
+  includeGStackArtifacts?: boolean;
+  gstackHome?: string;
+  gstackSlug?: string;
   importPath?: string;
 };
 
@@ -17,6 +21,7 @@ export function collectAllSources(options: CollectOptions): { events: RawEvent[]
     claude_desktop: collectClaudeDesktop(options),
     codex_cli: collectCodexCli(options),
     codex_desktop: collectCodexDesktopExperimental(options),
+    gstack: collectGStackArtifacts(options),
     manual: collectManualImport({ importPath: options.importPath, since: options.since })
   };
 

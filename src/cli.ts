@@ -2,13 +2,15 @@
 import * as fs from "fs";
 import * as path from "path";
 import { analyzePromptPack } from "./coach/analyze";
+import { buildOperatorCoachPrompt, maybeRunModelCoach } from "./coach/model";
+import { analyzeOperatorRetroDeterministic, summarizeOperatorFeatures } from "./coach/operator-retro";
 import { normalizeEvents } from "./normalize/evidence";
 import { ensureDir, expandHome, home, parseSince, runDirFor, shortHash } from "./paths";
-import { buildPromptPack, renderMarkdown } from "./render/render";
+import { buildPromptPack, renderMarkdown, renderOperatorRetroMarkdown } from "./render/render";
 import { budgetRequiredSecondOpinion, skippedSecondOpinion, writeSecondOpinionPrompt } from "./second-opinion";
 import { collectAllSources } from "./sources";
-import type { AiUsageEvent, PrimaryAnalysis, ReportJson, RunManifest, SecondOpinion } from "./types";
-import { validateAnalysis, validateNoSecretsInFiles } from "./validate/validate";
+import type { AiUsageEvent, OperatorRetroAnalysis, OperatorRetroReportJson, PrimaryAnalysis, ReportJson, RunManifest, SecondOpinion } from "./types";
+import { validateAnalysis, validateNoSecretsInFiles, validateOperatorRetro } from "./validate/validate";
 
 type Args = Record<string, string | boolean | undefined> & { _: string[] };
 
@@ -77,7 +79,11 @@ function commandCollect(args: Args): string {
   const projectPath = path.resolve(expandHome(args.project));
   const sinceLabel = typeof args.since === "string" ? args.since : undefined;
   const since = parseSince(sinceLabel);
-  const runDir = typeof args.output === "string" ? path.resolve(expandHome(args.output)) : runDirFor(projectPath);
+  const runDir = typeof args.outputDir === "string"
+    ? path.resolve(expandHome(args.outputDir))
+    : typeof args.output === "string"
+      ? path.resolve(expandHome(args.output))
+      : runDirFor(projectPath);
   ensureDir(runDir);
 
   const collected = collectAllSources({
@@ -85,6 +91,9 @@ function commandCollect(args: Args): string {
     since,
     sinceLabel,
     includeExperimentalDesktopSources: Boolean(args.includeExperimentalDesktopSources),
+    includeGStackArtifacts: Boolean(args.includeGStackArtifacts),
+    gstackHome: typeof args.gstackHome === "string" ? expandHome(args.gstackHome) : undefined,
+    gstackSlug: typeof args.gstackSlug === "string" ? args.gstackSlug : undefined,
     importPath: typeof args.import === "string" ? expandHome(args.import) : undefined
   });
   const events = normalizeEvents(collected.events, projectPath);
@@ -200,6 +209,88 @@ function commandReview(args: Args): void {
   commandValidate({ ...args, run: runDir, _: [] });
 }
 
+function writeJsonl(file: string, values: unknown[]): void {
+  fs.writeFileSync(file, values.map((value) => JSON.stringify(value)).join("\n") + (values.length ? "\n" : ""));
+}
+
+function commandOperatorRetro(args: Args): void {
+  if (typeof args.project !== "string") throw new Error("operator-retro requires --project <path>.");
+  const projectPath = path.resolve(expandHome(args.project));
+  const sinceLabel = typeof args.since === "string" ? args.since : "7d";
+  const since = parseSince(sinceLabel);
+  const runDir = typeof args.outputDir === "string"
+    ? path.resolve(expandHome(args.outputDir))
+    : typeof args.output === "string"
+      ? path.resolve(expandHome(args.output))
+      : runDirFor(projectPath);
+  ensureDir(runDir);
+
+  const collected = collectAllSources({
+    projectPath,
+    since,
+    sinceLabel,
+    includeExperimentalDesktopSources: Boolean(args.includeExperimentalDesktopSources),
+    includeGStackArtifacts: true,
+    gstackHome: typeof args.gstackHome === "string" ? expandHome(args.gstackHome) : undefined,
+    gstackSlug: typeof args.gstackSlug === "string" ? args.gstackSlug : undefined,
+    importPath: typeof args.import === "string" ? expandHome(args.import) : undefined
+  });
+  const events = normalizeEvents(collected.events, projectPath);
+  const manifest: RunManifest = {
+    schema_version: 1,
+    run_id: path.basename(runDir),
+    project: projectPath,
+    project_path_hash: shortHash(projectPath),
+    since: sinceLabel,
+    generated_at: new Date().toISOString(),
+    run_dir: runDir,
+    warnings: collected.warnings,
+    sources: collected.sourceSummary
+  };
+
+  const deterministic = analyzeOperatorRetroDeterministic(events, projectLabel(projectPath));
+  const coachPrompt = buildOperatorCoachPrompt(events, deterministic);
+  const mode = (typeof args.analysisEngine === "string" ? args.analysisEngine : "auto") as "auto" | "deterministic" | "model";
+  const analysis: OperatorRetroAnalysis = maybeRunModelCoach(coachPrompt, deterministic, mode);
+
+  const structural = validateOperatorRetro(events, analysis);
+  if (!structural.ok) {
+    for (const error of structural.errors) console.error(`VALIDATION_ERROR ${error}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const report: OperatorRetroReportJson = {
+    schema_version: 2,
+    generated_at: new Date().toISOString(),
+    project: projectLabel(projectPath),
+    analysis
+  };
+
+  writeJson(path.join(runDir, "manifest.json"), manifest);
+  fs.writeFileSync(path.join(runDir, "evidence.normalized.jsonl"), events.map((event) => JSON.stringify(event)).join("\n") + (events.length ? "\n" : ""));
+  writeJson(path.join(runDir, "features.json"), summarizeOperatorFeatures(events));
+  fs.writeFileSync(path.join(runDir, "coach-prompt.md"), coachPrompt);
+  writeJson(path.join(runDir, "primary-analysis.json"), analysis);
+  writeJsonl(path.join(runDir, "candidate-learnings.jsonl"), analysis.proposed_actions.filter((item) => item.type === "learning_candidate"));
+  writeJson(path.join(runDir, "routing-suggestions.json"), analysis.proposed_actions.filter((item) => item.type === "routing_suggestion" || item.type === "skill_suggestion"));
+  writeJson(path.join(runDir, "report.json"), report);
+  fs.writeFileSync(path.join(runDir, "report.md"), renderOperatorRetroMarkdown(report));
+
+  const privacy = validateNoSecretsInFiles([
+    path.join(runDir, "coach-prompt.md"),
+    path.join(runDir, "report.json"),
+    path.join(runDir, "report.md")
+  ]);
+  if (!privacy.ok) {
+    for (const error of privacy.errors) console.error(`VALIDATION_ERROR ${error}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  console.log(path.join(runDir, "report.md"));
+}
+
 function usage(): void {
   console.log(`Usage:
   ai-usage-review status [--json]
@@ -209,6 +300,7 @@ function usage(): void {
   ai-usage-review validate --run <run-dir>
   ai-usage-review render --run <run-dir>
   ai-usage-review review --project <path> [--since 21d] [--no-questions] [--second-opinion] [--include-assistant-context]
+  ai-usage-review operator-retro --project <path> [--since 7d] [--output-dir <dir>] [--analysis-engine auto|deterministic|model]
 `);
 }
 
@@ -223,6 +315,7 @@ try {
   else if (command === "validate") commandValidate(args);
   else if (command === "render") commandRender(args);
   else if (command === "review") commandReview(args);
+  else if (command === "operator-retro") commandOperatorRetro(args);
   else {
     usage();
     process.exitCode = 1;

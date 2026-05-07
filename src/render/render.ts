@@ -1,5 +1,5 @@
-import type { AiUsageEvent, AnalysisFinding, PrimaryAnalysis, ReportJson, SecondOpinion, SourceLedger } from "../types";
-import { readSourceLedger, sourceMap } from "../guidance/ledger";
+import type { AiUsageEvent, AnalysisFinding, OperatorRetroAnalysis, OperatorRetroFinding, OperatorRetroReportJson, PrimaryAnalysis, ProposedAction, ReportJson, SecondOpinion, SourceLedger } from "../types";
+import { guidanceMap, readGuidanceLedger, readSourceLedger, sourceMap } from "../guidance/ledger";
 
 function cited(evidence: string[], sources: string[]): string {
   const ev = evidence.length ? `Evidence: ${evidence.map((id) => `\`${id}\``).join(", ")}` : "Evidence: none";
@@ -118,6 +118,84 @@ export function renderMarkdown(report: ReportJson): string {
     analysis.limits.length ? analysis.limits.map((limit) => `- ${limit}`).join("\n") : "- No major coverage limitation was detected.",
     "",
     "<!-- source titles: " + usedSources.map((id) => `${id}:${sourceLookup.get(id)?.title || "unknown"}`).join(" | ") + " -->",
+    ""
+  ].join("\n");
+}
+
+function citeGuidance(evidence: string[], guidance: string[]): string {
+  const ev = evidence.length ? `Evidence: ${evidence.map((id) => `\`${id}\``).join(", ")}` : "Evidence: none";
+  const guide = guidance.length ? `Guidance: ${guidance.map((id) => `\`${id}\``).join(", ")}` : "Guidance: none";
+  return `${ev}. ${guide}.`;
+}
+
+function listOperatorFindings(items: OperatorRetroFinding[], empty: string): string {
+  if (items.length === 0) return `${empty}\n`;
+  return items.map((item) => [
+    `- **${item.title}.** ${item.body}`,
+    `  ${citeGuidance(item.evidence_ids, item.guidance_ids)} Confidence: ${item.confidence}.`
+  ].join("\n")).join("\n");
+}
+
+function listProposedActions(items: ProposedAction[], empty: string): string {
+  if (items.length === 0) return `${empty}\n`;
+  return items.map((item) => {
+    const hint = item.command_hint ? ` Command: \`${item.command_hint}\`.` : "";
+    return [
+      `- **${item.title}.** ${item.body}${hint}`,
+      `  Type: \`${item.type}\`; status: \`${item.status}\`. ${citeGuidance(item.evidence_ids, item.guidance_ids)}`
+    ].join("\n");
+  }).join("\n");
+}
+
+function guidanceLinks(used: string[]): string {
+  const map = guidanceMap();
+  return used.map((id) => {
+    const item = map.get(id);
+    if (!item) return `- \`${id}\` - missing guidance entry`;
+    return `- \`${id}\` - ${item.claim} (${item.source_path_or_url})`;
+  }).join("\n") || "- No guidance IDs were used.";
+}
+
+export function renderOperatorRetroMarkdown(report: OperatorRetroReportJson): string {
+  const analysis: OperatorRetroAnalysis = report.analysis;
+  return [
+    "# Operator Retro",
+    "",
+    "## One-Line Read",
+    analysis.one_line_read,
+    "",
+    "## Best Runs",
+    listOperatorFindings(analysis.best_runs, "No high-confidence best-run pattern was visible in this window."),
+    "",
+    "## Operator Findings",
+    listOperatorFindings(analysis.operator_findings, "No high-confidence operator issue was visible in this window."),
+    "",
+    "## Missed GStack Leverage",
+    listOperatorFindings(analysis.missed_gstack_leverage, "No missed GStack leverage was visible from the available evidence."),
+    "",
+    "## Actions To Approve",
+    listProposedActions(analysis.proposed_actions, "No durable action is proposed from this window."),
+    "",
+    "## Coverage",
+    `- Timeline coverage: ${analysis.coverage.timeline_coverage}`,
+    `- Artifact coverage: ${analysis.coverage.artifact_coverage}`,
+    `- Can claim skipped gate: ${analysis.coverage.can_claim_skipped_gate}`,
+    `- Analysis engine: ${analysis.analysis_engine}`,
+    "",
+    "## Coverage Limits",
+    listOperatorFindings(analysis.coverage_limits, "No major coverage limits were detected."),
+    "",
+    "## Evidence Coverage",
+    `- Total events: ${analysis.evidence_coverage.total_events}`,
+    `- User prompts: ${analysis.evidence_coverage.user_prompts}`,
+    `- Tool events: ${analysis.evidence_coverage.tool_events}`,
+    `- Sessions: ${analysis.evidence_coverage.sessions}`,
+    `- Sources: ${Object.entries(analysis.evidence_coverage.sources).map(([k, v]) => `${k}=${v}`).join(", ") || "none"}`,
+    "",
+    "## Guidance",
+    guidanceLinks(analysis.guidance_ids),
+    "",
+    "<!-- guidance titles: " + readGuidanceLedger().guidance.filter((item) => analysis.guidance_ids.includes(item.id)).map((item) => `${item.id}:${item.claim}`).join(" | ") + " -->",
     ""
   ].join("\n");
 }

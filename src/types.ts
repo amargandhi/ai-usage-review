@@ -1,4 +1,4 @@
-export type SourceKind = "claude_cli" | "claude_desktop" | "codex_cli" | "codex_desktop" | "manual";
+export type SourceKind = "claude_cli" | "claude_desktop" | "codex_cli" | "codex_desktop" | "gstack" | "manual";
 export type SourceConfidence = "A" | "B" | "C";
 export type EventRole = "user" | "assistant" | "tool" | "system" | "metadata";
 
@@ -21,6 +21,18 @@ export type AiUsageEvent = {
 
 export type RawEvent = Omit<AiUsageEvent, "evidence_id"> & {
   text?: string;
+};
+
+export type GuidanceLedger = {
+  version: number;
+  guidance: Array<{
+    id: string;
+    source_type: "public_doc" | "gstack_skill" | "gstack_doc" | "local_protocol";
+    source_path_or_url: string;
+    claim: string;
+    last_verified: string;
+    content_hash: string;
+  }>;
 };
 
 export type SourceLedger = {
@@ -97,6 +109,64 @@ export type ReportJson = {
   project: string;
   analysis: PrimaryAnalysis;
   second_opinion: SecondOpinion;
+};
+
+export type CoverageLevel = "none" | "low" | "medium" | "high";
+
+export type OperatorRetroCoverage = {
+  timeline_coverage: CoverageLevel;
+  artifact_coverage: CoverageLevel;
+  can_claim_skipped_gate: boolean;
+};
+
+export type OperatorRetroFinding = {
+  kind: "operator_finding" | "best_run" | "missed_gstack_leverage" | "coverage_limit";
+  title: string;
+  body: string;
+  evidence_ids: string[];
+  guidance_ids: string[];
+  confidence: CoverageLevel;
+  claim_strength?: "observed" | "potential" | "limited";
+};
+
+export type ProposedAction = {
+  action_id: string;
+  type: "learning_candidate" | "routing_suggestion" | "next_prompt" | "skill_suggestion";
+  title: string;
+  body: string;
+  status: "proposed";
+  evidence_ids: string[];
+  guidance_ids: string[];
+  command_hint?: string;
+};
+
+export type OperatorRetroAnalysis = {
+  schema_version: 2;
+  generated_at: string;
+  project: string;
+  analysis_engine: "deterministic" | "model";
+  one_line_read: string;
+  operator_findings: OperatorRetroFinding[];
+  best_runs: OperatorRetroFinding[];
+  missed_gstack_leverage: OperatorRetroFinding[];
+  proposed_actions: ProposedAction[];
+  coverage_limits: OperatorRetroFinding[];
+  guidance_ids: string[];
+  coverage: OperatorRetroCoverage;
+  evidence_coverage: {
+    total_events: number;
+    user_prompts: number;
+    tool_events: number;
+    sessions: number;
+    sources: Record<string, number>;
+  };
+};
+
+export type OperatorRetroReportJson = {
+  schema_version: 2;
+  generated_at: string;
+  project: string;
+  analysis: OperatorRetroAnalysis;
 };
 
 export type RunManifest = {

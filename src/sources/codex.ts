@@ -106,7 +106,7 @@ export function collectCodexCli(options: CollectOptions): AdapterResult {
   const project = path.resolve(options.projectPath).replace(/'/g, "''");
 
   for (const db of dbs) {
-    const rows = runSqlite(db, `select id, rollout_path, model, reasoning_effort, cwd from threads where cwd = '${project}' or cwd like '%${path.basename(project)}%' order by updated_at_ms desc;`);
+    const rows = runSqlite(db, `select id, rollout_path, model, reasoning_effort, cwd from threads where cwd = '${project}' order by updated_at_ms desc;`);
     for (const line of rows.split(/\r?\n/)) {
       if (!line.trim()) continue;
       const [threadId, rolloutPath, model, effort, cwd] = line.split("\t");

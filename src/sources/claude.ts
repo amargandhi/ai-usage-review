@@ -15,11 +15,22 @@ export type AdapterResult = {
   warnings: string[];
 };
 
-function projectLooksRelevant(file: string, projectPath: string): boolean {
+function claudeProjectDirFragment(projectPath: string): string {
   const resolved = path.resolve(projectPath);
-  const base = path.basename(resolved).toLowerCase();
-  const lower = file.toLowerCase();
-  return lower.includes(base) || lower.includes(resolved.toLowerCase().replace(/\//g, "-"));
+  return resolved.replace(/\//g, "-").toLowerCase();
+}
+
+function projectPathMatchesExact(candidate: string | undefined, projectPath: string): boolean {
+  if (!candidate) return false;
+  try {
+    return path.resolve(candidate) === path.resolve(projectPath);
+  } catch {
+    return false;
+  }
+}
+
+function projectFileMatchesExact(file: string, projectPath: string): boolean {
+  return file.toLowerCase().includes(claudeProjectDirFragment(projectPath));
 }
 
 function roleFromClaude(obj: Record<string, unknown>): RawEvent["role"] {
@@ -39,7 +50,9 @@ function rawFromClaudeObject(obj: unknown, file: string, index: number, sourceKi
   const timestamp = isoFromUnknown(record.timestamp ?? record.created_at ?? message.timestamp);
   const toolName = firstString(record.toolName, record.tool_name, record.name);
   const project = firstString(record.project, record.cwd);
-  const project_match = project ? project.includes(path.basename(projectPath)) || path.resolve(projectPath).includes(project) : projectLooksRelevant(file, projectPath);
+  const project_match = project
+    ? projectPathMatchesExact(project, projectPath)
+    : projectFileMatchesExact(file, projectPath);
 
   if (!text && !toolName && role !== "metadata") return undefined;
   return {
@@ -62,7 +75,7 @@ export function collectClaudeCli(options: CollectOptions): AdapterResult {
   const events: RawEvent[] = [];
   const projectRoot = expandHome("~/.claude/projects");
   const files = walkFiles(projectRoot, (file) => file.endsWith(".jsonl"))
-    .filter((file) => projectLooksRelevant(file, options.projectPath));
+    .filter((file) => projectFileMatchesExact(file, options.projectPath));
 
   for (const file of files) {
     readJsonl(file).forEach((obj, index) => {
@@ -87,6 +100,9 @@ export function collectClaudeDesktop(options: CollectOptions): AdapterResult {
   const root = path.join(home(), "Library", "Application Support", "Claude", "claude-code-sessions");
   const warnings: string[] = [];
   const events: RawEvent[] = [];
+  if (!options.includeExperimentalDesktopSources) {
+    return { events, warnings: ["Claude desktop session source skipped; pass --include-experimental-desktop-sources to probe exact-provenance exports."] };
+  }
   if (!fs.existsSync(root)) return { events, warnings: ["Claude desktop session directory not found."] };
 
   const files = walkFiles(root, (file) => file.endsWith(".json"), 20000);
@@ -100,7 +116,7 @@ export function collectClaudeDesktop(options: CollectOptions): AdapterResult {
     const rows = Array.isArray(parsed) ? parsed : [parsed];
     for (const [index, row] of rows.entries()) {
       const event = rawFromClaudeObject(row, file, index, "claude_desktop", options.projectPath);
-      if (event && withinSince(event.timestamp, options.since)) events.push(event);
+      if (event && event.project_match && withinSince(event.timestamp, options.since)) events.push(event);
     }
   }
 

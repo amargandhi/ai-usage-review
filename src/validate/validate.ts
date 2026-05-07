@@ -1,7 +1,7 @@
 import * as fs from "fs";
 import * as path from "path";
-import type { AiUsageEvent, AnalysisFinding, PrimaryAnalysis, SecondOpinion } from "../types";
-import { sourceIds } from "../guidance/ledger";
+import type { AiUsageEvent, AnalysisFinding, OperatorRetroAnalysis, PrimaryAnalysis, SecondOpinion } from "../types";
+import { guidanceIds, sourceIds } from "../guidance/ledger";
 import { hasHighRiskSecret, hasPrivatePath } from "../privacy/redact";
 
 export type ValidationResult = {
@@ -58,5 +58,62 @@ export function validateNoSecretsInFiles(files: string[]): ValidationResult {
     if (hasHighRiskSecret(content)) errors.push(`${path.basename(file)} contains a high-risk secret pattern.`);
     if (hasPrivatePath(content)) errors.push(`${path.basename(file)} contains an unredacted private path.`);
   }
+  return { ok: errors.length === 0, errors };
+}
+
+export function validateOperatorRetro(events: AiUsageEvent[], analysis: OperatorRetroAnalysis): ValidationResult {
+  const errors: string[] = [];
+  const evidence = new Set(events.map((event) => event.evidence_id));
+  const guidance = guidanceIds();
+  const findings = [
+    ...analysis.operator_findings,
+    ...analysis.best_runs,
+    ...analysis.missed_gstack_leverage
+  ];
+
+  if (analysis.schema_version !== 2) errors.push("operator retro schema_version must be 2.");
+
+  for (const item of findings) {
+    if (item.evidence_ids.length === 0) errors.push(`${item.kind}:${item.title} has no evidence IDs.`);
+    for (const id of item.evidence_ids) {
+      if (!evidence.has(id)) errors.push(`${item.kind}:${item.title} cites missing evidence ID ${id}.`);
+    }
+    if (item.guidance_ids.length === 0) errors.push(`${item.kind}:${item.title} has no guidance IDs.`);
+    for (const id of item.guidance_ids) {
+      if (!guidance.has(id)) errors.push(`${item.kind}:${item.title} cites missing guidance ID ${id}.`);
+    }
+    if (item.kind === "missed_gstack_leverage" && !analysis.coverage.can_claim_skipped_gate) {
+      const text = `${item.title}\n${item.body}`.toLowerCase();
+      if (text.includes("skipped") && !text.includes("potential")) {
+        errors.push(`${item.kind}:${item.title} claims a skipped gate without sufficient coverage.`);
+      }
+    }
+  }
+
+  for (const item of analysis.coverage_limits) {
+    for (const id of item.evidence_ids) {
+      if (!evidence.has(id)) errors.push(`${item.kind}:${item.title} cites missing evidence ID ${id}.`);
+    }
+    for (const id of item.guidance_ids) {
+      if (!guidance.has(id)) errors.push(`${item.kind}:${item.title} cites missing guidance ID ${id}.`);
+    }
+  }
+
+  for (const item of analysis.proposed_actions) {
+    if (item.status !== "proposed") errors.push(`${item.type}:${item.title} status must be proposed.`);
+    if (item.evidence_ids.length === 0) errors.push(`${item.type}:${item.title} has no evidence IDs.`);
+    for (const id of item.evidence_ids) {
+      if (!evidence.has(id)) errors.push(`${item.type}:${item.title} cites missing evidence ID ${id}.`);
+    }
+    if (item.guidance_ids.length === 0) errors.push(`${item.type}:${item.title} has no guidance IDs.`);
+    for (const id of item.guidance_ids) {
+      if (!guidance.has(id)) errors.push(`${item.type}:${item.title} cites missing guidance ID ${id}.`);
+    }
+  }
+
+  const serialized = JSON.stringify(analysis);
+  if (hasHighRiskSecret(serialized)) errors.push("operator retro analysis contains a high-risk secret pattern.");
+  if (hasPrivatePath(serialized)) errors.push("operator retro analysis contains an unredacted private path.");
+
   return { ok: errors.length === 0, errors };
 }
