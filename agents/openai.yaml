@@ -1,0 +1,6 @@
+interface:
+  display_name: "AI Usage Review"
+  short_description: "Read local Claude/Codex prompts and coach better AI workflow."
+  default_prompt: "Review my recent local Claude and Codex coding sessions, then teach me what to improve with evidence and source links."
+policy:
+  allow_implicit_invocation: true
